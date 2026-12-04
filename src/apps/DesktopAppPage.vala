@@ -87,6 +87,14 @@ namespace Ilia {
         public static void prefetch_apps() {
             if (prefetch_started) return;
             prefetch_started = true;
+            // Let GIO set up its VFS on this thread before the worker starts. Otherwise the worker's
+            // first GFile (a desktop entry whose Icon is a path) sets it up, and to do that it needs
+            // GIO's module lock. GTK's startup on this thread can hold that lock at the same time while
+            // it builds the GSettings backend, and the keyfile backend and dconf 51 create a GFile while
+            // they are built, so each thread waits for the other forever. See
+            // https://gitlab.gnome.org/GNOME/glib/-/issues/843 and
+            // https://gitlab.gnome.org/GNOME/dconf/-/commit/0d7ead64 (file_is_on_nfs)
+            GLib.Vfs.get_default();
             new Thread<void *>("ilia-apps", () => {
                 var list = AppInfo.get_all();
                 Idle.add(() => {
@@ -359,15 +367,6 @@ namespace Ilia {
                 execute_app(iter, shifted);
         }
 
-        // True when Shift is the only modifier held, of those that make a different shortcut
-        // (Super is MOD4 in X11 key events)
-        private static bool only_shift(Gdk.ModifierType state) {
-            var modifiers = state & (Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.CONTROL_MASK
-                                     | Gdk.ModifierType.MOD1_MASK | Gdk.ModifierType.MOD4_MASK
-                                     | Gdk.ModifierType.SUPER_MASK);
-            return modifiers == Gdk.ModifierType.SHIFT_MASK;
-        }
-
         /**
          * Rank every row for the text in the filter box, unless that was done already
          *
@@ -629,7 +628,8 @@ namespace Ilia {
 
             try {
                 bool launched = true;
-                if (needs_terminal(app_info) && GLib.Environment.find_program_in_path("x-terminal-emulator") == null) {
+                string[] ? terminal = needs_terminal(app_info) ? get_terminal_argv() : null;
+                if (needs_terminal(app_info) && terminal == null) {
                     // GLib picks a terminal it knows, and runs the entry outside a scope
                     AppLaunchContext ? context = null;
                     if (environment != null) {
@@ -644,7 +644,7 @@ namespace Ilia {
                     if (environment != null)
                         envp = environ_with_variables(Environ.get(), environment);
                     Pid pid;
-                    Process.spawn_async(get_desktop_working_directory(app_info), get_desktop_launch_argv(app_info),
+                    Process.spawn_async(get_desktop_working_directory(app_info), get_desktop_launch_argv(app_info, terminal),
                                         envp, SpawnFlags.SEARCH_PATH, null, out pid);
                 }
 
